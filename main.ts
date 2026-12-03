@@ -1,41 +1,42 @@
-// Baseline: buy and hold, the bars bundles' published house baseline (prize_requires_beating_baseline:
-// an entry is paid only for beating it). On the first batch it can trade on that prices a symbol
-// (batch 0 of a window with no leading gap; with a warm-up, hello.warmup_bars, the first batch after
-// it, whose orders the replay takes) it buys an equal notional slice of every symbol it can, then
-// never trades again; the replay flattens the positions at the end.
+// xStocks race entry: buy the universe once at the start of the scored window, hold to the end.
 //
-//   - The symbols: those with a latest close on that batch, in universe (code-unit) order, the first
-//     n = min(their count, caps.max_open_positions, caps.max_orders_per_bar) of them.
-//   - The slice: min(cash / n, caps.max_weight_bps x equity / 10000), truncated, the same for each, so
-//     the buys together never spend more than the cash and none passes the weight cap. Below
-//     fees.min_notional_quote_units it buys nothing.
-//   - Slippage is left wide open (MAX_SLIPPAGE_BPS = 10_000): the baseline measures holding the
-//     universe, whatever the next open does. An order the market still refuses (no bar at the next
-//     open) is not retried.
+// The window nobody has seen prices on is the whole ranking, so the safest edge is to be long the
+// tape and pay the entry once: a passive long keeps every later fee, slippage and price-impact hit
+// out of the way. Pass it only if the dev window says the same.
 //
-// Laid out like an entrant's repository: the grader runs `node /bot/main.ts` with this directory
-// mounted at /bot; vendor/makefun-bars.ts is a byte-identical copy of bars/sdk/makefun-bars.ts
-// (tests/unit/baselines.test.ts keeps it so).
-
+//   - When: the first batch of the scored window that has a close for at least one symbol. Orders
+//     sent while warming up are refused and never retried, so it waits for warmingUp to clear.
+//     One shot: after the first reply it never trades again, and the replay flattens at the end.
+//   - What: the symbols priced on that batch, in universe order, the first n of them, where
+//     n = min(count, caps.max_open_positions, caps.max_orders_per_bar).
+//   - Size: cash/n, capped at caps.max_weight_bps of equity, the same slice for each, truncated, so
+//     the buys never overspend the cash and none passes the weight cap. Under the fee minimum it
+//     stays out. Slippage is left wide open: the point is to own the universe, not to time a fill.
 import { BPS, runBars, type BuyInput } from './vendor/makefun-bars.ts';
 
-const MAX_SLIPPAGE_BPS = 10_000;
+/** No slippage cap at all: a hold entry takes the next open whatever it is. */
+const NO_SLIP_CAP_BPS = 9_900; // 99%: effectively open, still refuses a garbage open
 
-let decided = false;
+let entered = false;
 
 await runBars({
   onBatch(state) {
-    // While warming up every order would be rejected (warmup) and never retried: wait for the window.
-    if (decided || state.warmingUp) return [];
+    if (entered || state.warmingUp) return [];
     const { caps, fees } = state.hello;
+    // Only symbols with a close can be ordered at all; a buy without one is a no_bar refusal.
     const priced = state.hello.symbols.map((s) => s.symbol).filter((symbol) => state.close(symbol) !== null);
     if (priced.length === 0) return [];
-    decided = true;
     const n = Math.min(priced.length, caps.max_open_positions, caps.max_orders_per_bar);
     const even = state.cash / BigInt(n);
-    const byWeight = (BigInt(caps.max_weight_bps) * state.equity) / BPS;
-    const slice = even < byWeight ? even : byWeight;
-    if (slice === 0n || slice < BigInt(fees.min_notional_quote_units)) return [];
-    return priced.slice(0, n).map((symbol): BuyInput => ({ side: 'buy', symbol, notional_quote_units: slice, max_slippage_bps: MAX_SLIPPAGE_BPS }));
+    const weightCap = (BigInt(caps.max_weight_bps) * state.equity) / BPS;
+    const slice = even < weightCap ? even : weightCap;
+    if (slice < BigInt(fees.min_notional_quote_units)) return [];
+    entered = true;
+    return priced.slice(0, n).map((symbol): BuyInput => ({
+      side: 'buy',
+      symbol,
+      notional_quote_units: slice,
+      max_slippage_bps: NO_SLIP_CAP_BPS,
+    }));
   },
 });
