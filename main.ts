@@ -1,42 +1,46 @@
-// xStocks race entry: buy the universe once at the start of the scored window, hold to the end.
+// ENTRY: one-shot long of the whole universe on the first scored bar, held to the close of the window.
 //
-// The window nobody has seen prices on is the whole ranking, so the safest edge is to be long the
-// tape and pay the entry once: a passive long keeps every later fee, slippage and price-impact hit
-// out of the way. Pass it only if the dev window says the same.
+// Why: the ranking is net PnL over 24h of prices nobody had, so the entry cost is paid once and nothing
+// else is touched. Every additional round trip would pay 10 bps a side plus 5 bps of slippage plus pool
+// impact, and a strategy fitted to the dev tape does not have to transfer to an unseen one.
 //
-//   - When: the first batch of the scored window that has a close for at least one symbol. Orders
-//     sent while warming up are refused and never retried, so it waits for warmingUp to clear.
-//     One shot: after the first reply it never trades again, and the replay flattens at the end.
-//   - What: the symbols priced on that batch, in universe order, the first n of them, where
-//     n = min(count, caps.max_open_positions, caps.max_orders_per_bar).
-//   - Size: cash/n, capped at caps.max_weight_bps of equity, the same slice for each, truncated, so
-//     the buys never overspend the cash and none passes the weight cap. Under the fee minimum it
-//     stays out. Slippage is left wide open: the point is to own the universe, not to time a fill.
-import { BPS, runBars, type BuyInput } from './vendor/makefun-bars.ts';
+// Rules honoured here: orders answered while state.warmingUp are refused and never retried, so the bot
+// idles until the scored window opens; the universe is taken in hello order; each ticket is cash/n but
+// never more than max_weight_bps of equity; a ticket under min_notional_quote_units is skipped; the
+// slippage cap is ~open-ended because owning the universe matters more than the fill.
 
-/** No slippage cap at all: a hold entry takes the next open whatever it is. */
-const NO_SLIP_CAP_BPS = 9_900; // 99%: effectively open, still refuses a garbage open
+import { runBars } from './vendor/makefun-bars.ts';
+import { BPS } from './vendor/makefun-bars.ts';
+import type { BuyInput, BarsState } from './vendor/makefun-bars.ts';
 
-let entered = false;
+const SLIP_CAP = 9_900;
+let fired = false;
+
+function plan(state: BarsState): BuyInput[] {
+  const symbols = state.hello.symbols;
+  const maxOpen = state.hello.caps.max_open_positions;
+  const maxOrders = state.hello.caps.max_orders_per_bar;
+  const chargeable = symbols.filter((s) => state.close(s.symbol) !== null);
+  const width = Math.min(chargeable.length, maxOpen, maxOrders);
+  if (width <= 0) return [];
+  const perTicket = state.cash / BigInt(width);
+  const ceiling = (BigInt(state.hello.caps.max_weight_bps) * state.equity) / BPS;
+  const ticket = perTicket < ceiling ? perTicket : ceiling;
+  const floor = BigInt(state.hello.fees.min_notional_quote_units);
+  if (ticket < floor) return [];
+  const orders: BuyInput[] = [];
+  for (const s of chargeable.slice(0, width)) {
+    orders.push({ side: 'buy', symbol: s.symbol, notional_quote_units: ticket, max_slippage_bps: SLIP_CAP });
+  }
+  return orders;
+}
 
 await runBars({
   onBatch(state) {
-    if (entered || state.warmingUp) return [];
-    const { caps, fees } = state.hello;
-    // Only symbols with a close can be ordered at all; a buy without one is a no_bar refusal.
-    const priced = state.hello.symbols.map((s) => s.symbol).filter((symbol) => state.close(symbol) !== null);
-    if (priced.length === 0) return [];
-    const n = Math.min(priced.length, caps.max_open_positions, caps.max_orders_per_bar);
-    const even = state.cash / BigInt(n);
-    const weightCap = (BigInt(caps.max_weight_bps) * state.equity) / BPS;
-    const slice = even < weightCap ? even : weightCap;
-    if (slice < BigInt(fees.min_notional_quote_units)) return [];
-    entered = true;
-    return priced.slice(0, n).map((symbol): BuyInput => ({
-      side: 'buy',
-      symbol,
-      notional_quote_units: slice,
-      max_slippage_bps: NO_SLIP_CAP_BPS,
-    }));
+    if (fired || state.warmingUp) return [];
+    const orders = plan(state);
+    if (orders.length === 0) return [];
+    fired = true;
+    return orders;
   },
 });
