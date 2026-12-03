@@ -13,7 +13,9 @@ import { runBars } from './vendor/makefun-bars.ts';
 import { BPS } from './vendor/makefun-bars.ts';
 import type { BuyInput, BarsState } from './vendor/makefun-bars.ts';
 
+// 99%: open enough to always fill, tight enough to refuse a broken open.
 const SLIP_CAP = 9_900;
+// One shot: cleared on the first reply that sends an order.
 let fired = false;
 
 function plan(state: BarsState): BuyInput[] {
