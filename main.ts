@@ -14,7 +14,7 @@ import { BPS } from './vendor/makefun-bars.ts';
 import type { BuyInput, BarsState } from './vendor/makefun-bars.ts';
 
 // 99%: open enough to always fill, tight enough to refuse a broken open.
-const SLIP_CAP = 9_900;
+const SLIP_CAP_BPS = 9_900;
 // One shot: cleared on the first reply that sends an order.
 let fired = false;
 
@@ -32,7 +32,7 @@ function plan(state: BarsState): BuyInput[] {
   if (ticket < floor) return [];
   const orders: BuyInput[] = [];
   for (const s of chargeable.slice(0, width)) {
-    orders.push({ side: 'buy', symbol: s.symbol, notional_quote_units: ticket, max_slippage_bps: SLIP_CAP });
+    orders.push({ side: 'buy', symbol: s.symbol, notional_quote_units: ticket, max_slippage_bps: SLIP_CAP_BPS });
   }
   return orders;
 }
@@ -46,3 +46,5 @@ await runBars({
     return orders;
   },
 });
+
+// End of strategy. Market access, sizing caps and the bar loop all come from the vendored shim.
